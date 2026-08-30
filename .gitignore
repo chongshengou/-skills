@@ -1,0 +1,14 @@
+# 淘宝抓取产生的本地敏感 / 临时文件，切勿入库
+taobao_cookies.json
+*.html
+*.png
+*_before_recheck.xlsx
+debug_*.html
+frame*.html
+frame*.txt
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
