@@ -50,11 +50,15 @@ def ensure_deps():
 # ============================================================
 HERE = os.path.dirname(os.path.abspath(__file__))
 BROWSER_SCRIPT = os.path.join(HERE, "taobao_orders_browser.py")
-RAW_XLSX = os.path.join(HERE, "_raw_orders.xlsx")
-DEFAULT_OUTPUT = os.path.join(HERE, "淘宝入库表.xlsx")
+# ---- 目录锚点：脚本位于 src/，产出统一写到项目根的 output/ ----
+PROJECT_ROOT = os.path.dirname(HERE)
+OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output")
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+RAW_XLSX = os.path.join(OUTPUT_DIR, "_raw_orders.xlsx")
+DEFAULT_OUTPUT = os.path.join(OUTPUT_DIR, "淘宝入库表.xlsx")
 
 # 最终导出表字段（顺序即列顺序）
-FINAL_HEADERS = ["订单号", "商品名称", "规格型号", "数量", "购买时间", "金额", "订单状态", "入库状态"]
+FINAL_HEADERS = ["订单号", "商品名称", "规格型号", "数量", "购买时间", "金额", "订单状态", "支付方式", "入库状态"]
 
 # 入库状态默认留空：导出阶段尚未实际入库，不提前填写。
 # 真正写入金山文档入库表后，由后续步骤补全（如「入库成功」）。
@@ -130,6 +134,7 @@ def build_inbound_table(raw_rows, include_failed):
             "购买时间": r.get("下单时间", "") or r.get("购买时间", ""),
             "金额": r.get("金额", ""),
             "订单状态": status,
+            "支付方式": r.get("支付方式", ""),
             "入库状态": INBOUND_STATUS,
         })
     if dropped:
@@ -153,7 +158,7 @@ def export_inbound(rows, output_path):
     thin = Side(style="thin", color="D9D9D9")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     widths = {"订单号": 22, "商品名称": 48, "规格型号": 30, "数量": 8, "购买时间": 22,
-              "金额": 14, "订单状态": 16, "入库状态": 14}
+              "金额": 14, "订单状态": 16, "支付方式": 16, "入库状态": 14}
 
     for c, h in enumerate(FINAL_HEADERS, 1):
         cell = ws.cell(row=1, column=c, value=h)

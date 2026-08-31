@@ -55,8 +55,12 @@ except ImportError:
     from openpyxl.utils import get_column_letter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_INPUT = os.path.join(HERE, "_raw_orders.xlsx")
-DEFAULT_OUTPUT = os.path.join(HERE, "淘宝订单_2026-07_08")
+# ---- 目录锚点：脚本位于 src/，产出统一写到项目根的 output/ ----
+PROJECT_ROOT = os.path.dirname(HERE)
+OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output")
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+DEFAULT_INPUT = os.path.join(OUTPUT_DIR, "_raw_orders.xlsx")
+DEFAULT_OUTPUT = os.path.join(OUTPUT_DIR, "淘宝订单_2026-07_08")
 
 # 最终交付表头（固定顺序）
 HEADERS = ["购买时间", "金额", "商品名称", "规格型号", "数量"]

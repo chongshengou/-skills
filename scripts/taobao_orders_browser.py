@@ -96,6 +96,13 @@ def ensure_browser(channel=None):
 BUYER_ORDER_URL = "https://buyertrade.taobao.com/trade/itemlist/list_bought_items.htm"
 COOKIE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "taobao_cookies.json")
 
+# ---- 目录锚点：脚本位于 src/，所有产出统一写到项目根的 output/ ----
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
+OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output")
+CACHE_DIR = os.path.join(OUTPUT_DIR, "cache")
+os.makedirs(CACHE_DIR, exist_ok=True)
+
 # 默认导出区间：2026-07-01 ~ 2026-08-31
 DEFAULT_START = "2026-07-01"
 DEFAULT_END = "2026-08-31"
@@ -242,6 +249,35 @@ DETAIL_EXTRACT_JS = r"""
 }
 """
 
+# 订单级「支付方式」提取（如 支付宝支付 / 找人代付 / 花呗 等）。
+# 该字段不在列表页，仅在订单详情页的「订单信息」区；与 SKU 一致：抽不到则留空，不报错、不丢单。
+# 关键坑：详情页【页脚】有一组「付款方式」支付宝帮助中心链接（快捷支付/余额宝/蚂蚁花呗），
+#         它不是本单的支付方式，且整页 bodyText 正则会先命中它，导致所有订单误写为“快捷支付”。
+#         因此必须按订单信息区的【结构化 DOM】定位：
+#           标签 = div[class*="detailInfoTitle--"] 文本为「支付方式」(或「付款方式」)
+#           值   = 其所在的 detailInfoContent-- 容器内，最近的 detailInfoItemRightPrint-- 元素(多为 <a target=_blank>)
+#         页脚的「付款方式」<strong> 不在 detailInfoTitle-- 结构内，故不会被命中。
+DETAIL_PAYMENT_JS = r"""
+() => {
+  const titles = document.querySelectorAll('[class*="detailInfoTitle--"]');
+  for (const t of titles){
+    const label = (t.textContent || '').replace(/\s+/g, '').trim();
+    if (label === '支付方式' || label === '付款方式'){
+      // 向上找到订单信息行容器（detailInfoContent--），取同容器内的值元素
+      let container = t.closest('[class*="detailInfoContent--"]') || t.parentElement;
+      if (!container) continue;
+      const valEl = container.querySelector('[class*="detailInfoItemRightPrint--"], a[target="_blank"]');
+      if (valEl){
+        let v = (valEl.textContent || '').replace(/\s+/g, '').trim();
+        // 排除帮助说明 / 支付宝交易号 等非支付方式文本
+        if (v && !/(交易号|流水号|单号|编号|订单号|作为判断依据|争议|详情)/.test(v)) return v;
+      }
+    }
+  }
+  return '';
+}
+"""
+
 
 def build_detail_urls(du):
     """构造详情候选地址，优先级：① PC 详情页(主域) → ② PC 详情页(备用域 tmall↔taobao 互换)
@@ -270,7 +306,8 @@ def build_detail_urls(du):
 
 
 def fetch_detail_items(page, du):
-    """打开详情页并抽商品规格/数量。自动尝试备用域名；检测错误页。返回 (items, used_url)。"""
+    """打开详情页并抽商品规格/数量/支付方式。自动尝试备用域名；检测错误页。
+    返回 (items, used_url, payment)。payment 为订单级字段，抽不到则为空串。"""
     for url in build_detail_urls(du):
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=30000)
@@ -287,12 +324,16 @@ def fetch_detail_items(page, du):
                 print(f"    [详情] 错误页，跳过: {url}")
                 continue
             items = page.evaluate(DETAIL_EXTRACT_JS)
+            payment = page.evaluate(DETAIL_PAYMENT_JS)
             if items:
-                return items, url
+                return items, url, payment
+            if payment:
+                # 商品行没解析到但支付方式有，也返回（支付方式是订单级，与商品无关）
+                return [], url, payment
         except Exception as e:  # noqa
             print(f"    [详情] 打开失败 {url}: {e}")
             continue
-    return [], None
+    return [], None, ""
 
 
 # ============================================================
@@ -398,16 +439,22 @@ def fetch_sku_for_orders(orders, page):
     详情页被拦截或无内容时保留列表页结果（不报错、不丢单）。"""
     total = len(orders)
     done = 0
-    for o in orders:
+    for idx, o in enumerate(orders, 1):
         du = o.get("detail_url", "")
         if not du:
             continue
         try:
-            items, used = fetch_detail_items(page, du)
+            items, used, payment = fetch_detail_items(page, du)
             if items:
                 # 详情页商品为权威来源：直接替换（避免与列表页标题不完全一致造成的重复行）
                 o["items"] = items
                 done += 1
+            # 支付方式（订单级）：详情页抽到则写入；抽不到保持空（不影响商品行）
+            if payment:
+                o["payment"] = payment
+            # 逐单打印进度，避免长流程“看起来像卡死”
+            print(f"[SKU] 进度 {idx}/{total} 订单 {o.get('order_no')} "
+                  f"→ 商品 {len(items)} 行，支付方式 {payment or '—'}")
             # 极小间隔，降低 89 单连发被风控的概率
             try:
                 page.wait_for_timeout(400)
@@ -421,9 +468,9 @@ def fetch_sku_for_orders(orders, page):
 # ============================================================
 # 4. 整理为行（每商品一行）+ 导出 Excel
 # ============================================================
-HEADERS = ["订单号", "商品名称", "规格型号", "数量", "金额", "下单时间", "订单状态", "收货信息"]
+HEADERS = ["订单号", "商品名称", "规格型号", "数量", "金额", "下单时间", "订单状态", "支付方式", "收货信息"]
 COL_WIDTHS = {"订单号": 22, "商品名称": 48, "规格型号": 30, "数量": 8, "金额": 14,
-              "下单时间": 22, "订单状态": 16, "收货信息": 40}
+              "下单时间": 22, "订单状态": 16, "支付方式": 16, "收货信息": 40}
 
 
 def to_rows(orders):
@@ -440,6 +487,7 @@ def to_rows(orders):
                 "金额": amount,
                 "下单时间": o.get("order_time", ""),
                 "订单状态": o.get("status", ""),
+                "支付方式": o.get("payment", ""),
                 "收货信息": "",  # 列表页通常不展示完整收货地址，详情页才有
             })
     return rows
@@ -527,7 +575,7 @@ def main():
     parser = argparse.ArgumentParser(description="淘宝已买订单导出 (浏览器自动化)")
     parser.add_argument("--start-date", default=DEFAULT_START, help="起始日期 2026-07-01")
     parser.add_argument("--end-date", default=DEFAULT_END, help="结束日期 2026-08-31")
-    parser.add_argument("--output", default="taobao_orders_2026_7_8.xlsx", help="导出 Excel 路径")
+    parser.add_argument("--output", default=os.path.join(OUTPUT_DIR, "taobao_orders_2026_7_8.xlsx"), help="导出 Excel 路径")
     parser.add_argument("--headless", action="store_true", help="无头模式（无法扫码登录，仅用于已保存 Cookie 的情况）")
     parser.add_argument("--edge", action="store_true", help="使用本机 Microsoft Edge 浏览器（需已安装，不再下载 Chromium）")
     parser.add_argument("--browser", default="chromium", choices=["chromium", "edge"], help="指定浏览器：chromium(默认) 或 edge")
@@ -601,7 +649,7 @@ def main():
                     page.wait_for_timeout(2000)
                 except Exception:  # noqa
                     pass
-                with open("taobao_debug.html", "w", encoding="utf-8") as f:
+                with open(os.path.join(CACHE_DIR, "taobao_debug.html"), "w", encoding="utf-8") as f:
                     f.write(page.content())
                 print("[调试] 已保存 taobao_debug.html")
                 print("[调试] 页面标题:", page.title())
@@ -611,16 +659,16 @@ def main():
                 for i, fr in enumerate(page.frames):
                     try:
                         html = fr.content()
-                        with open(f"taobao_debug_frame{i}.html", "w", encoding="utf-8") as ff:
+                        with open(os.path.join(CACHE_DIR, f"taobao_debug_frame{i}.html"), "w", encoding="utf-8") as ff:
                             ff.write(html or "")
                         txt = fr.evaluate("() => document.body ? document.body.innerText : ''")
-                        with open(f"taobao_debug_frame{i}.txt", "w", encoding="utf-8") as ft:
+                        with open(os.path.join(CACHE_DIR, f"taobao_debug_frame{i}.txt"), "w", encoding="utf-8") as ft:
                             ft.write(txt or "")
                         print(f"[调试] 已保存 frame[{i}]：HTML={len(html or '')}字节，文本={len(txt or '')}字符")
                     except Exception as e:  # noqa
                         print(f"[调试] frame[{i}] 读取失败: {e}")
                 try:
-                    page.screenshot(path="taobao_debug.png", full_page=True)
+                    page.screenshot(path=os.path.join(CACHE_DIR, "taobao_debug.png"), full_page=True)
                     print("[调试] 已保存 taobao_debug.png（整页截图）")
                 except Exception as e:  # noqa
                     print(f"[调试] 截图失败: {e}")
@@ -639,7 +687,7 @@ def main():
                     "() => { const c = document.querySelector('[id^=\"shopOrderContainer_\"]'); "
                     "return c ? c.outerHTML : 'NO_CARD_FOUND'; }"
                 )
-                with open("taobao_card.html", "w", encoding="utf-8") as f:
+                with open(os.path.join(CACHE_DIR, "taobao_card.html"), "w", encoding="utf-8") as f:
                     f.write(html or "")
                 print(f"[dump-dom] 首张订单卡片 HTML 已保存 taobao_card.html（{len(html or '')} 字节）")
                 # 同时用当前选择器试抽一次，看 数量/规格型号 能否命中
@@ -684,15 +732,17 @@ def main():
                             page.goto(url, wait_until="domcontentloaded", timeout=30000)
                             page.wait_for_timeout(6000)
                             html = page.content()
-                            fn = f"taobao_detail_{tag}.html"
+                            fn = os.path.join(CACHE_DIR, f"taobao_detail_{tag}.html")
                             with open(fn, "w", encoding="utf-8") as f:
                                 f.write(html or "")
                             err = page.evaluate(
                                 "() => document.body && /浏览器版本过低|页面出错了|Oops|亲，貌似遇到了/.test(document.body.innerText)"
                             )
                             items = page.evaluate(DETAIL_EXTRACT_JS)
+                            payment = page.evaluate(DETAIL_PAYMENT_JS)
                             print(f"[dump-detail] {tag} {url}")
                             print(f"           错误页={err} 长度={len(html or '')} items={json.dumps(items, ensure_ascii=False)}")
+                            print(f"           支付方式={payment!r}")
                             print(f"           已存 {fn}")
                         except Exception as e:  # noqa
                             print(f"[dump-detail] {tag} {url} 失败: {e}")
@@ -705,6 +755,9 @@ def main():
 
         raw_orders = scrape(page)
         kept = filter_orders(raw_orders, start_dt, end_dt, args.include_closed)
+        # 检查点：先落盘已抓到的列表数据，fetch-sku 阶段被中断也不丢基础成果
+        export_excel(to_rows(kept), args.output)
+        print(f"[检查点] 已先保存列表数据 {len(kept)} 单到: {os.path.abspath(args.output)}")
         if args.fetch_sku:
             fetch_sku_for_orders(kept, page)
         browser.close()

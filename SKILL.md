@@ -1,7 +1,7 @@
 ---
 name: 淘宝个人订单抓取
 id: taobao-order-scraper
-version: 1.0.0
+version: 1.1.0
 description: 当用户要从淘宝「已买到的宝贝」抓取本人购买的订单并导出 Excel（含规格型号 SKU 补全、5 列清洗交付、入库表）时使用。基于 Playwright + Edge 无头浏览器自动化，绕开个人买家无 TOP API 订单权限的限制。
 agent_created: true
 platforms: ["web","desktop"]
@@ -31,12 +31,13 @@ license: MIT
 
 ## 四、标准工作流
 ```bash
-# 1) 全量抓取：翻页拉列表 → 逐单打开详情页补 SKU/数量 → 写 _raw_orders.xlsx + 淘宝入库表.xlsx
+# 1) 全量抓取：翻页拉列表 → 逐单打开详情页补 SKU/数量/支付方式 → 写 _raw_orders.xlsx + 淘宝入库表.xlsx
 python taobao_inbound.py --edge --headless --fetch-sku
 
 # 2) 清洗导出 5 列交付（读 _raw_orders.xlsx → 淘宝订单_YYYY-MM_DD.xlsx + .csv(UTF-8 BOM)）
 python export_orders_clean.py
 ```
+- 所有产物统一写入 **`output/` 子目录**（脚本按自身位置自动定位，无需手动建目录）：`_raw_orders.xlsx`、`淘宝入库表.xlsx`、`淘宝订单_YYYY-MM_DD.xlsx/.csv`、`output/cache/`（调试转储）。工作区根目录保持整洁。
 - 仅重抓列表（不补 SKU）：`python taobao_orders_browser.py --edge --headless`
 - 诊断详情页结构：`python taobao_orders_browser.py --edge --headless --dump-detail`（存 src0/src1/src2 三份 HTML 供分析）
 
@@ -70,4 +71,5 @@ python export_orders_clean.py
 - `taobao_orders_browser.py`：主抓取脚本（列表 + 详情页 SKU）
 - `taobao_inbound.py`：入库标准链路封装
 - `export_orders_clean.py`：5 列清洗导出
-- 中间文件 `_raw_orders.xlsx`（订单号/商品名称/规格型号/数量/金额/下单时间/订单状态/收货信息）是权威数据源，清洗与入库都读它。
+- `taobao_orders_export.py`：TOP API 变体（备用；个人买家通常无订单接口权限，默认走浏览器自动化）
+- 中间文件 `_raw_orders.xlsx`（订单号/商品名称/规格型号/数量/金额/下单时间/订单状态/收货信息/支付方式）是权威数据源，清洗与入库都读它。

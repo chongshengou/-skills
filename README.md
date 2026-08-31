@@ -44,9 +44,10 @@
 ## 文件结构
 ```
 SKILL.md                        # skill 定义（触发场景 / 红线 / 选择器 / 字段口径）
-scripts/taobao_orders_browser.py  # 主抓取：列表 + 详情页补 SKU
+scripts/taobao_orders_browser.py  # 主抓取：列表 + 详情页补 SKU/支付方式
 scripts/taobao_inbound.py         # 入库标准链路（翻页 → 补 SKU → 写 _raw_orders.xlsx + 入库表）
 scripts/export_orders_clean.py    # 5 列清洗导出
+scripts/taobao_orders_export.py   # TOP API 变体（备用）
 README.md
 LICENSE
 .gitignore
